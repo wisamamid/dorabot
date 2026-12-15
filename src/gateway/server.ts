@@ -22,6 +22,7 @@ const resolve = (p: string, base?: string) => {
 };
 import { moveToTrash, copyPath, movePath, isInside } from './fs-ops.js';
 import type { Config } from '../config.js';
+import { resolveSessionCwd } from './session-cwd.js';
 import { isPathAllowed, saveConfig, ALWAYS_DENIED, PROVIDER_NAMES, type SecurityConfig, type ToolPolicyConfig } from '../config.js';
 import type { WsMessage, WsResponse, WsEvent, GatewayContext } from './types.js';
 import { SessionRegistry } from './session-registry.js';
@@ -610,6 +611,9 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
 
   // live session snapshots for instant hydration on subscribe
   const sessionSnapshots = new Map<string, import('./types.js').SessionSnapshot>();
+  // working dir of the latest run per session key (falls back to config.cwd)
+  const sessionRunCwds = new Map<string, string>();
+  const cwdForSession = (key?: string) => resolveSessionCwd(key ? sessionRunCwds.get(key) : undefined, config.cwd);
 
   // stream event batching: accumulate agent.stream per client, flush every 16ms
   const streamBatches = new Map<WebSocket, { events: string[]; timer: ReturnType<typeof setTimeout> | null }>();
@@ -2429,7 +2433,7 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
       const requestId = randomUUID();
       broadcast({
         event: 'agent.tool_approval',
-        data: { requestId, toolName: cleanName, input, tier: 'require-approval', sessionKey: runSessionKey, ...approvalMeta(sdkCtx), timestamp: Date.now() },
+        data: { requestId, toolName: cleanName, input, tier: 'require-approval', sessionKey: runSessionKey, cwd: cwdForSession(runSessionKey), ...approvalMeta(sdkCtx), timestamp: Date.now() },
       });
       channelManager.sendApprovalRequest({ requestId, toolName: cleanName, input, chatId: runChatId }, runChannel).catch(() => {});
       const decision = await waitForApproval(requestId, cleanName, input, undefined, runSessionKey, sdkCtx?.signal);
@@ -2452,7 +2456,7 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
       const requestId = randomUUID();
       broadcast({
         event: 'agent.tool_approval',
-        data: { requestId, toolName: cleanName, input, tier, sessionKey: runSessionKey, ...approvalMeta(sdkCtx), timestamp: Date.now() },
+        data: { requestId, toolName: cleanName, input, tier, sessionKey: runSessionKey, cwd: cwdForSession(runSessionKey), ...approvalMeta(sdkCtx), timestamp: Date.now() },
       });
       channelManager.sendApprovalRequest({ requestId, toolName: cleanName, input, chatId: runChatId }, runChannel).catch(() => {});
 
@@ -2517,6 +2521,8 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
     messageMetadata?: import('../session/manager.js').MessageMetadata;
   }): Promise<AgentResult | null> {
     const { prompt, images, inputItems, sessionKey, source, channel, cwd, extraContext, messageMetadata } = params;
+    const runCwd = resolveSessionCwd(cwd, config.cwd);
+    if (runCwd) sessionRunCwds.set(sessionKey, runCwd);
     console.log(`[gateway] agent run: source=${source} sessionKey=${sessionKey} prompt="${prompt.slice(0, 80)}..."`);
 
     let providerAuth = await getProviderAuthGate();
@@ -3385,7 +3391,7 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
               running: true,
               startedAt,
               channels: channelManager.getStatuses(),
-              sessions: sessionRegistry.list(),
+              sessions: sessionRegistry.list().map(s => ({ ...s, cwd: cwdForSession(s.key) })),
               calendar: scheduler ? {
                 enabled: true,
                 itemCount: scheduler.listItems().length,
@@ -3794,6 +3800,7 @@ export async function startGateway(opts: GatewayOptions): Promise<Gateway> {
           const result = fileSessions.map(s => ({
             ...s,
             activeRun: activeIds.has(s.id),
+            cwd: cwdForSession(s.channel && s.chatId ? sessionRegistry.makeKey({ channel: s.channel, chatType: s.chatType, chatId: s.chatId }) : undefined),
           }));
           return { id, result };
         }

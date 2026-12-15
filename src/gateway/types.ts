@@ -19,6 +19,8 @@ export type SessionInfo = {
   messageCount: number;
   lastMessageAt: number;
   activeRun: boolean;
+  /** absolute working directory of the session's runs (added in status responses) */
+  cwd?: string;
 };
 
 export type ChannelStatusInfo = {
